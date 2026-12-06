@@ -69,7 +69,7 @@
     const tax = Math.round(half * (S.d?.config?.tax ?? 0.06));
     return { rate, base, markup, half, tax, total: base + half - tax };
   }
-  const prices = () => S.d?.config?.prices || { obychny: 10000, slozhny: 15000 };
+  const prices = () => S.d?.config?.prices || { obychny: 10000, slozhny: 20000 };
   const host = (u) => {
     try { const x = new URL(/^https?:/i.test(u) ? u : `https://${u}`); return x.hostname.replace(/^www\./, ''); } catch { return u || ''; }
   };
@@ -268,7 +268,7 @@
         <button class="btn" data-act="go-claim">Закрепить бизнес</button>
         <button class="btn btn-2" data-act="handoff">${ic('send')}Передать</button>
       </div>
-      <button class="ask-row" data-act="questions"><span><b>Вопрос команде</b><span class="small muted" style="display:block">Цена сложного сайта, скидка, всё, чего нет в обучении</span></span>${ic('msg')}</button>
+      <button class="ask-row" data-act="questions"><span><b>Вопрос команде</b><span class="small muted" style="display:block">Скидка, нестандартный проект, всё, чего нет в обучении</span></span>${ic('msg')}</button>
       ${vBonusNote()}
 
       <section class="card rate sec">
@@ -686,7 +686,7 @@
           ? '<div class="note small" style="margin-top:16px">Крупный проект (опт, личный кабинет, 1С, от 100 000 ₽): цену и сроки не называешь, команда разберёт отдельно. Вознаграждение обсудим под проект.</div>'
           : `<label class="field" style="margin-top:16px"><span class="label">Цена, которую ты назвал, ₽</span>
               <input class="input" data-bind="ho.price" inputmode="numeric" maxlength="7" value="${esc(h.price)}" placeholder="${prices()[h.kind]}">
-              <span class="hint">${h.kind === 'obychny' ? 'От 10 000 до 25 000 ₽.' : 'От 15 000 ₽. Нашу цену для сложного сайта уточняй через «Вопрос команде».'}</span></label>
+              <span class="hint">${h.kind === 'obychny' ? 'От 10 000 до 25 000 ₽.' : 'От 20 000 ₽: наша цена за сложный сайт (разделы, онлайн-запись, абонементы, кабинет).'}</span></label>
             <div class="share" id="ho-share">${shareHtml()}</div>`}
         <label class="field" style="margin-top:16px"><span class="label">${h.kind === 'krupny' ? 'Что им нужно' : 'Что он ответил на цену'}</span>
           <textarea class="input" data-bind="ho.reply" maxlength="500" placeholder="${h.kind === 'krupny' ? 'Каталог для оптовых клиентов, связь с 1С' : 'Норм, давайте черновик'}">${esc(h.reply)}</textarea></label>`;
@@ -981,7 +981,7 @@
   function questionsSheet() {
     const qs = S.d.questions || [];
     sheet(`<h2 class="h2">Вопрос команде</h2>
-      <p class="small muted">Нашу цену сложного сайта, скидку ниже нашей цены, всё, чего нет в обучении. Ответ придёт в бот и появится здесь.</p>
+      <p class="small muted">Скидку ниже нашей цены, нестандартный проект, всё, чего нет в обучении. Ответ придёт в бот и появится здесь.</p>
       <textarea class="input" id="q-text" maxlength="1500" placeholder="Клиент хочет интернет-магазин на 30 товаров, сколько это?" style="margin-top:16px"></textarea>
       <div class="err-text hidden" id="q-err"></div>
       <button class="btn btn-block" data-act="q-send" style="margin-top:16px">Отправить</button>
@@ -1216,12 +1216,12 @@
       },
       clients: [
         { id: 5, name: 'Тату-студия Ink Point', kind: 'obychny', price: 12000, status: 'work', createdAt: t - 86400, pay: null },
-        { id: 4, name: 'Массаж «Тепло»', kind: 'slozhny', price: 18000, status: 'draft', createdAt: t - 3 * 86400, pay: null },
+        { id: 4, name: 'Массаж «Тепло»', kind: 'slozhny', price: 22000, status: 'draft', createdAt: t - 3 * 86400, pay: null },
         { id: 3, name: 'Nail studio «Лак»', kind: 'obychny', price: 15000, status: 'paid', createdAt: t - 6 * 86400, pay: { payout: 4350, status: 'due', dueAt: t + 2 * 86400 } },
         { id: 2, name: 'Студия танца Shine', kind: 'obychny', price: 10000, status: 'paid', createdAt: t - 12 * 86400, pay: { payout: 2000, status: 'paid', dueAt: t - 9 * 86400 } },
       ],
       questions: [{ id: 1, text: 'У салона старый сайт на Tilda без цен. Пишем?', answer: 'Пишем: сайт без цен и записи считаем «нет нормального сайта».', createdAt: t - 2 * 86400, answeredAt: t - 2 * 86400 + 3600 }],
-      config: { prices: { obychny: 10000, slozhny: 15000 }, cap: 25000, tax: 0.06, claimDays: 14, passScore: 8, contact: 'https://t.me/axtoya',
+      config: { prices: { obychny: 10000, slozhny: 20000 }, cap: 25000, tax: 0.06, claimDays: 14, passScore: 8, contact: 'https://t.me/axtoya',
         speedBonus: 1000, speedDays: 14, refBonus: 1000 },
       bonus: { speedUntil: t - 86400, speedOpen: false, newbieRef: false, refLink: 'https://t.me/sajty_agent_bot?start=ref_1001', invited: 2, refEarned: 1000 },
       now: t,
