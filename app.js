@@ -1,6 +1,9 @@
 // Кабинет агента: мини-приложение Telegram. Данные с сервера /api/*, вход по подписи Telegram (initData).
 // Вне Telegram (просто в браузере) открывается демо с примерными данными, чтобы смотреть вид:
-// ?demo=new (анкета), ?demo=learn (учится), ?demo=first (сдал тест, бонусы к первому клиенту), без параметра (работает), ?tab=team (вкладка «Команда»). Тема всегда тёмно-зелёная (решение Егора 01.12).
+// ?demo=new (анкета), ?demo=learn (учится), ?demo=first (сдал тест, бонусы к первому клиенту), ?demo=bonus_a (включён бонус за первого клиента),
+// без параметра (работает), ?tab=team (вкладка «Команда»). Тема всегда тёмно-зелёная (решение Егора 01.12).
+// 07.12.2026 (предложение 246): работа агента «знакомишь, продаём мы». Убраны калькулятор «Сколько получу», лестница ставок
+// на главной и «подработка» в приглашении; добавлены «Знакомый бизнес» (без теста) и кнопка «Написал владельцу».
 (() => {
   'use strict';
   const tg = window.Telegram && window.Telegram.WebApp;
@@ -16,7 +19,7 @@
     d: null, tab: 'home', screen: null,
     cf: { url: '', name: '', contact: '' }, cfErr: '', busy: false,
     ho: null, hoErr: '', test: null,
-    calc: { kind: 'obychny', price: 15000 },
+    intro: null, introErr: '',
     hidden: new Set(),
     team: null, teamAgent: null,
   };
@@ -60,7 +63,7 @@
   const hm = (ts) => { const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   const plural = (n, f) => { const a = Math.abs(n) % 100; const b = a % 10; return f[a > 10 && a < 20 ? 2 : b === 1 ? 0 : b > 1 && b < 5 ? 1 : 2]; };
   const rateFor = (n) => (n >= 5 ? 0.3 : n >= 3 ? 0.25 : 0.2);
-  const KIND = { obychny: 'Обычный сайт', slozhny: 'Сложный сайт', krupny: 'Крупный проект' };
+  const KIND = { obychny: 'Обычный сайт', slozhny: 'Сложный сайт', krupny: 'Крупный проект', pomoshnik: 'ИИ-помощник' };
   function payout(amount, our, n) {
     const rate = rateFor(n);
     const base = Math.round(Math.min(amount, our) * rate);
@@ -97,6 +100,8 @@
     claim: 'Закрепление кончилось. Закрепи бизнес заново.',
     dup: 'Этого клиента ты уже передал.',
     kind: 'Выбери тип сайта.',
+    know: 'Отметь, откуда знаешь владельца.',
+    first: 'Выбери, кто напишет первым.',
     test: 'Сначала сдай тест.',
     profile: 'Сначала заполни анкету.',
     auth: 'Открой кабинет из бота в Telegram.',
@@ -135,7 +140,6 @@
     const j = await api('/api/me', { source: tg?.initDataUnsafe?.start_param || '' });
     if (!j.ok) { renderFail(j.error); return; }
     S.d = j;
-    if (j.agent.status === 'learning' && !QS.get('tab')) S.tab = 'learn';
     if (QS.get('tab')) S.tab = QS.get('tab');
     render();
     if (S.tab === 'team' && j.isAdmin) loadTeam();
@@ -196,10 +200,11 @@
   function vTabs() {
     const T = [['home', 'Главная', 'home'], ['biz', 'Бизнесы', 'pin'], ['clients', 'Клиенты', 'users'], ['learn', 'Обучение', 'book']];
     if (S.d.isAdmin) T.push(['team', 'Команда', 'activity']);
+    // До теста закрыты только «Бизнесы» (2ГИС): знакомый бизнес и клиенты доступны сразу после анкеты
     const locked = !isActive();
     return `<div class="tabs-in${T.length > 4 ? ' n5' : ''}">${T.map(([id, t, i]) =>
       `<button class="tab ${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}" ${S.tab === id ? 'aria-current="page"' : ''}>
-        ${ic(locked && (id === 'biz' || id === 'clients') ? 'lock' : i)}<span>${t}</span></button>`).join('')}</div>`;
+        ${ic(locked && id === 'biz' ? 'lock' : i)}<span>${t}</span></button>`).join('')}</div>`;
   }
 
   // Гильош на карте заработка
@@ -219,16 +224,17 @@
   // ---------- онбординг ----------
   function vOnboarding() {
     const a = S.d.agent;
+    const nick = S.d.config?.contactNick || '@axtoya';
     return `<section class="onb view">
       <div class="brand"><span class="brand-mark"></span>Агентская сеть</div>
-      <div class="onb-big num" style="margin-top:32px">от 2&nbsp;000&nbsp;₽</div>
-      <p class="muted" style="margin:8px 0 0">за каждого клиента, который оплатил сайт</p>
-      <h1 class="h1" style="margin-top:32px">Ты находишь бизнесы без сайта, мы делаем сайт</h1>
+      <h1 class="h1" style="margin-top:32px">Ты знакомишь нас с бизнесом, продаём мы</h1>
+      <p class="muted" style="margin:8px 0 0">Сайты и ИИ-помощники для салонов, студий, мастеров и других небольших бизнесов. Цену, черновик, переписку и оплату ведёт команда.</p>
       <ol class="path">
-        <li><span class="path-n">1</span><div><b>Найди салон или студию без сайта</b><div class="small muted">В 2ГИС, Яндекс Картах или среди знакомых.</div></div></li>
-        <li><span class="path-n">2</span><div><b>Напиши владельцу по шаблону</b><div class="small muted">Предложи бесплатный черновик сайта и назови цену.</div></div></li>
-        <li><span class="path-n">3</span><div><b>Передай тех, кто согласен</b><div class="small muted">Дальше ведём мы. Клиент оплатил, тебе выплата на карту.</div></div></li>
+        <li><span class="path-n">1</span><div><b>Вспомни бизнесы, которые знаешь</b><div class="small muted">Где ты клиент или кто клиент у тебя: салон, мастер, студия, кафе.</div></div></li>
+        <li><span class="path-n">2</span><div><b>Познакомь владельца с Егором</b><div class="small muted">Владелец пишет в Telegram ${esc(nick)} «я от [твоё имя]», а ты отмечаешь бизнес в кабинете.</div></div></li>
+        <li><span class="path-n">3</span><div><b>Дальше ведём мы</b><div class="small muted">Клиент платит за готовое. После его оплаты тебе 20 % на карту.</div></div></li>
       </ol>
+      <p class="small muted" style="margin:16px 0 0">Оклада нет: деньги только с оплаченных заказов. С тебя мы ничего не берём.</p>
       <form class="card card-pad" data-form="profile" style="margin-top:32px" novalidate>
         <h2 class="h3" style="margin-bottom:16px">Давай знакомиться</h2>
         <label class="field"><span class="label">Как тебя зовут</span>
@@ -236,7 +242,7 @@
         <label class="field"><span class="label">Город</span>
           <input class="input" name="city" autocomplete="address-level2" maxlength="60" value="${esc(a.city)}" required></label>
         <div class="err-text hidden" id="pf-err"></div>
-        <button class="btn btn-block" type="submit" style="margin-top:24px">Начать обучение</button>
+        <button class="btn btn-block" type="submit" style="margin-top:24px">Дальше</button>
       </form>
     </section>`;
   }
@@ -245,18 +251,11 @@
   function vHome() {
     const d = S.d;
     if (!isActive()) return top() + vHomeLearning();
-    const n = d.month.paidCount;
-    const rate = rateFor(n + 1);
     const mIdx = Number((d.month.key || '').split('-')[1] || new Date().getMonth() + 1) - 1;
-    // Ставка 25 % с 3-го оплаченного клиента месяца, 30 % с 5-го
-    const cl = (k) => `${k} ${plural(k, ['оплаченный клиент', 'оплаченных клиента', 'оплаченных клиентов'])}`;
-    const next = n >= 4 ? 'Ставка 30 % до конца месяца: максимум.'
-      : n >= 2 ? `Ещё ${cl(4 - n)}, и со следующего ставка 30 %.`
-        : `Ещё ${cl(2 - n)}, и со следующего ставка 25 %.`;
     const recent = d.clients.slice(0, 3);
     return top() + `<div class="view">
       <section class="money">${guil()}
-        <div class="money-top"><span>Заработано в ${MON_IN[mIdx]}</span><span class="chip-rate">Ставка ${pct(rate)}</span></div>
+        <div class="money-top"><span>Заработано в ${MON_IN[mIdx]}</span></div>
         <div class="money-sum" data-count="${d.month.earned}">${rub(d.month.earned)}</div>
         <div class="money-row">
           <div><div class="small">Ждёт выплаты</div><div class="num">${rub(d.money.due)}</div></div>
@@ -268,24 +267,18 @@
         <button class="btn" data-act="go-claim">Закрепить бизнес</button>
         <button class="btn btn-2" data-act="handoff">${ic('send')}Передать</button>
       </div>
+      <button class="ask-row" data-act="intro"><span><b>Знакомый бизнес</b><span class="small muted" style="display:block">Владелец пишет Егору, что он от тебя, продаём мы</span></span>${ic('users')}</button>
       <button class="ask-row" data-act="questions"><span><b>Вопрос команде</b><span class="small muted" style="display:block">Скидка, нестандартный проект, всё, чего нет в обучении</span></span>${ic('msg')}</button>
       ${vBonusNote()}
 
-      <section class="card rate sec">
-        <div class="sec-head" style="margin:0"><h2 class="h3">Ставка месяца</h2><span class="small muted">${n} ${plural(n, ['оплатил', 'оплатили', 'оплатили'])}</span></div>
-        <div class="rate-track">${[1, 2, 3, 4, 5].map((i) => `<span class="rate-step ${i <= n ? 'on' : ''}"></span>`).join('')}</div>
-        <div class="rate-labels"><span>1</span><span>2</span><span class="hit">25 %</span><span>4</span><span class="hit">30 %</span></div>
-        <p class="small muted" style="margin:16px 0 0">${next}</p>
-      </section>
-
-      ${vCalc()}
+      ${vExample()}
 
       ${vInvite()}
 
       <section class="sec">
         <div class="sec-head"><h2 class="h2">Последние клиенты</h2>${d.clients.length ? '<button class="btn-ghost" data-act="tab" data-tab="clients">Все</button>' : ''}</div>
         ${recent.length ? `<div class="list">${recent.map(vClientRow).join('')}</div>`
-          : `<div class="empty">${ic('users')}<h3 class="h3" style="margin-top:8px">Пока никого</h3><p>Закрепи бизнес, напиши владельцу и передай его, когда он согласится посмотреть черновик.</p></div>`}
+          : `<div class="empty">${ic('users')}<h3 class="h3" style="margin-top:8px">Пока никого</h3><p>Начни со знакомых бизнесов. Или закрепи бизнес из 2ГИС, напиши владельцу и передай его, когда он согласится посмотреть черновик.</p></div>`}
       </section>
     </div>`;
   }
@@ -296,43 +289,60 @@
     const nextSec = window.KURS.find((s) => !read.includes(s.id));
     const a = S.d.agent;
     const wait = a.testNextAt && a.testNextAt > nowS();
+    const nick = S.d.config.contactNick || '@axtoya';
+    const intro = S.d.clients.filter((c) => c.via === 'intro');
     return `<div class="view">
-      <section class="money">${guil()}
-        <div class="money-top"><span>Ты на старте</span></div>
-        <div class="money-sum">от 2&nbsp;000&nbsp;₽</div>
-        <p class="small" style="margin:8px 0 0">за каждого клиента, который оплатил сайт. Сначала обучение и тест, потом закрепляешь бизнесы. Передашь клиента в первые ${S.d.config.speedDays || 14} дней после теста: ещё +${rub(S.d.config.speedBonus || 1000)}, один раз.</p>
+      <section class="card card-pad">
+        <h2 class="h2">С чего начать</h2>
+        <p class="small" style="margin:8px 0 0">Вспомни 3 бизнеса, которые знаешь сам: где ты клиент или кто клиент у тебя. Сайт нужен, если его нет или он старый. ИИ-помощник нужен, если сообщений много и владелец не успевает отвечать.</p>
+        <p class="small muted" style="margin:8px 0 0">Попроси владельца написать Егору в Telegram ${esc(nick)}, что он от тебя, и отметь бизнес здесь. Обучение и тест для этого не нужны.</p>
+        <div class="btn-row" style="margin-top:16px">
+          <button class="btn" data-act="intro">Знакомый бизнес</button>
+          <button class="btn btn-2" data-act="section" data-id="znakomye">Шаблоны</button>
+        </div>
       </section>
+      ${intro.length ? `<section class="sec"><div class="sec-head"><h2 class="h2">Твои знакомые бизнесы</h2><span class="small muted">${intro.length}</span></div>
+        <div class="list">${intro.slice(0, 3).map(vClientRow).join('')}</div></section>` : ''}
+      ${vBonusNote()}
       <section class="card card-pad sec">
-        <div class="sec-head" style="margin-bottom:8px"><h2 class="h3">Обучение</h2><span class="small muted">${read.length} из ${total}</span></div>
+        <div class="sec-head" style="margin-bottom:8px"><h2 class="h3">Сам пишешь бизнесам из 2ГИС</h2><span class="small muted">${read.length} из ${total}</span></div>
+        <p class="small muted" style="margin:0 0 16px">Обучение и тест нужны, только если хочешь сам писать незнакомым бизнесам и называть свою цену.</p>
         <div class="progress"><i style="width:${Math.round(read.length / total * 100)}%"></i></div>
         <p class="small muted" style="margin:16px 0">${nextSec ? `Следующий раздел: ${esc(nextSec.title)}, ${nextSec.min} мин.` : 'Всё прочитано. Осталось сдать тест.'}</p>
-        ${nextSec ? `<button class="btn btn-block" data-act="section" data-id="${nextSec.id}">Продолжить обучение</button>`
-          : `<button class="btn btn-block" data-act="test" ${wait ? 'disabled' : ''}>${wait ? `Пересдать после ${hm(a.testNextAt)}` : 'Пройти тест'}</button>`}
+        ${nextSec ? `<button class="btn btn-2 btn-block" data-act="section" data-id="${nextSec.id}">${read.length ? 'Продолжить обучение' : 'Начать обучение'}</button>`
+          : `<button class="btn btn-2 btn-block" data-act="test" ${wait ? 'disabled' : ''}>${wait ? `Пересдать после ${hm(a.testNextAt)}` : 'Пройти тест'}</button>`}
       </section>
-      ${vCalc()}
+      ${vExample()}
     </div>`;
   }
 
-  // Бонусы к первому клиенту: за скорость и по приглашению (пока первого оплаченного клиента нет)
+  // Бонус к первому клиенту: за скорость (14 дней после теста) или, если команда включила, за первого клиента (30 дней после регистрации)
+  const fBonus = () => S.d?.config?.firstBonus || { site: 1000, pomoshnik: 2000 };
   function vBonusNote() {
     const b = S.d.bonus || {};
     const cfg = S.d.config;
     const l = [];
-    if (b.speedOpen) l.push(`<b>Бонус за скорость:</b> передай клиента до ${dm(b.speedUntil)}, и когда он оплатит сайт (можно позже), получишь ещё +${rub(cfg.speedBonus)}. Один раз.`);
+    if (b.mode === 'first') {
+      const fb = fBonus();
+      const sum = `+${rub(fb.site)} за сайт или +${rub(fb.pomoshnik)} за ИИ-помощника`;
+      // клиент уже передан в срок: ждём только его оплату
+      if (b.firstPending) l.push(`<b>Бонус за первого клиента:</b> клиент передан вовремя. Когда он оплатит, получишь ещё ${sum}. Один раз.`);
+      else if (b.firstOpen) l.push(`<b>Бонус за первого клиента:</b> передай клиента до ${dm(b.firstUntil)}, и когда он оплатит (можно позже), получишь ещё ${sum}. Один раз.`);
+    } else if (b.speedOpen) l.push(`<b>Бонус за скорость:</b> передай клиента до ${dm(b.speedUntil)}, и когда он оплатит сайт (можно позже), получишь ещё +${rub(cfg.speedBonus)}. Один раз.`);
     else if (b.speedPending) l.push(`<b>Бонус за скорость:</b> клиент передан в первые ${cfg.speedDays} дней после теста. Когда он оплатит сайт, получишь ещё +${rub(cfg.speedBonus)}.`);
-    if (b.newbieRef) l.push(`<b>Бонус по приглашению:</b> с первого оплаченного клиента тебе и тому, кто тебя пригласил, по ${rub(cfg.refBonus)}.`);
     return l.length ? `<div class="note small sec">${l.join('<br>')}</div>` : '';
   }
 
+  // Приглашение агентов: сервер отдаёт ссылку только после первого оплаченного клиента (или не отдаёт совсем)
   function vInvite() {
     const b = S.d.bonus;
     if (!b?.refLink) return '';
     const bonus = rub(S.d.config.refBonus || 1000);
-    const share = `https://t.me/share/url?url=${encodeURIComponent(b.refLink)}&text=${encodeURIComponent('Подработка: находишь бизнесы без сайта, сайт делаем мы, тебе от 2 000 ₽ с каждого клиента. Обучение и тест в боте:')}`;
+    const share = `https://t.me/share/url?url=${encodeURIComponent(b.refLink)}&text=${encodeURIComponent('Если знаешь владельцев бизнеса, которым нужен сайт или ИИ-помощник, их можно передавать команде, с которой я работаю. Условия в боте:')}`;
     return `<section class="sec">
       <div class="sec-head"><h2 class="h2">Пригласи агента</h2><span class="small muted">${b.invited} ${plural(b.invited, ['пришёл', 'пришли', 'пришли'])}</span></div>
       <div class="card card-pad">
-        <p class="small" style="margin:0">Позови знакомого, кому нужна подработка. Когда он сдаст тест и его первый клиент оплатит сайт, вы оба получите по ${bonus}. Разово, без процентов с его продаж.</p>
+        <p class="small" style="margin:0">Знаешь человека, у которого много знакомых владельцев бизнеса? Когда его первый клиент оплатит, вы оба получите по ${bonus}. Разово, без процентов с его продаж.</p>
         <div class="tpl" style="margin-top:16px"><div class="tpl-label">Твоя ссылка</div><div class="tpl-text">${esc(b.refLink)}</div>
           <button class="link-btn copy" data-act="copy" data-text="${esc(b.refLink)}">${ic('copy')}Скопировать</button></div>
         <button class="btn btn-2 btn-block" style="margin-top:16px" data-act="open" data-url="${esc(share)}">${ic('send')}Отправить в Telegram</button>
@@ -341,43 +351,35 @@
     </section>`;
   }
 
-  function vCalc() {
-    const c = S.calc;
-    const our = prices()[c.kind];
-    const max = c.kind === 'obychny' ? (S.d.config.cap || 25000) : 40000;
-    c.price = Math.min(max, Math.max(our, c.price));
+  // Пример выплаты вместо калькулятора «Сколько получу»: фиксированные цифры по нашим ценам
+  function vExample() {
+    const p = prices();
+    const pom = p.pomoshnik || 30000;
+    const li = (t, v) => `<li><span>${t}</span><span class="dots"></span><span class="num">${v}</span></li>`;
     return `<section class="sec">
-      <div class="sec-head"><h2 class="h2">Сколько получу</h2></div>
-      <div class="card">
-        <div class="seg">${['obychny', 'slozhny'].map((k) => `<button data-act="calc-kind" data-k="${k}" class="${c.kind === k ? 'on' : ''}">${KIND[k]}</button>`).join('')}</div>
-        <div class="calc-price"><span class="small muted">Цена для клиента</span><span class="num" id="calc-price">${rub(c.price)}</span></div>
-        <input class="range" type="range" id="calc-range" min="${our}" max="${max}" step="500" value="${c.price}" aria-label="Цена для клиента">
-        <ul class="receipt" id="calc-out">${receipt(c.price, our)}</ul>
+      <div class="sec-head"><h2 class="h2">Пример выплаты</h2></div>
+      <div class="card card-pad">
+        <p class="small muted" style="margin:0">Знакомый бизнес: 20 % с оплаты клиента, после того как он оплатил готовое.</p>
+        <ul class="receipt">
+          ${li(`Сайт за ${rub(p.obychny)}`, rub(p.obychny * 0.2))}
+          ${li(`Сайт «всё включено» за ${rub(p.slozhny)}`, rub(p.slozhny * 0.2))}
+          ${li(`ИИ-помощник за ${rub(pom)}`, rub(pom * (S.d.config.pomoshnikRate || 0.2)))}
+        </ul>
+        ${isActive() ? '<p class="small muted" style="margin:16px 0 0">Сам нашёл бизнес и назвал свою цену сайта: 20 % от нашей цены и половина наценки минус налог 6 % с этой половины.</p>' : ''}
+        <button class="link-btn" style="margin-top:8px" data-act="section" data-id="vyplaty">Все условия выплат</button>
       </div>
     </section>`;
-  }
-
-  function receipt(price, our) {
-    const n = (S.d.month?.paidCount || 0) + 1;
-    const r = payout(price, our, n);
-    const li = (t, v) => `<li><span>${t}</span><span class="dots"></span><span class="num">${v}</span></li>`;
-    const b = S.d.bonus || {};
-    const cfg = S.d.config || {};
-    const speed = b.speedOpen ? (cfg.speedBonus || 0) : 0;
-    const ref = b.newbieRef ? (cfg.refBonus || 0) : 0;
-    return li(`${pct(r.rate)} от нашей цены ${rub(our)}`, rub(r.base)) +
-      (r.markup ? li(`Половина наценки ${rub(r.markup)}`, rub(r.half)) + li('Налог с половины', `−${rub(r.tax)}`) : '') +
-      (speed ? li('Бонус за скорость', `+${rub(speed)}`) : '') +
-      (ref ? li('Бонус по приглашению', `+${rub(ref)}`) : '') +
-      `<li class="total"><span>Тебе</span><span class="dots"></span><span class="num">${rub(r.total + speed + ref)}</span></li>`;
   }
 
   // ---------- бизнесы ----------
   function vLocked() {
     return top() + `<div class="view"><div class="empty" style="margin-top:24px">${ic('lock')}
       <h2 class="h2" style="margin-top:16px">Откроется после теста</h2>
-      <p>Пройди обучение и тест на 8 из 10: потом закрепляй бизнесы и передавай клиентов.</p>
-      <button class="btn" style="margin-top:24px" data-act="tab" data-tab="learn">К обучению</button></div></div>`;
+      <p>Здесь закрепляют бизнесы из 2ГИС, чтобы писать им самому. Для этого нужны обучение и тест на 8 из 10. Знакомый бизнес можно передать уже сейчас.</p>
+      <div class="btn-row" style="margin-top:24px">
+        <button class="btn" data-act="intro">Знакомый бизнес</button>
+        <button class="btn btn-2" data-act="tab" data-tab="learn">К обучению</button>
+      </div></div></div>`;
   }
 
   function vBiz() {
@@ -463,7 +465,7 @@
     const left = Math.max(0, Math.ceil((c.expiresAt - nowS()) / 86400));
     const days = S.d.config.claimDays || 14;
     return `<div class="item"><button class="item-main lead-open" data-act="lead" data-id="${l.id}" aria-label="Открыть: ${esc(l.name)}">
-        <div class="item-title wrap">${esc(l.name)}</div><div class="item-sub">${sub}</div>
+        <div class="item-title wrap">${esc(l.name)}</div><div class="item-sub">${sub}</div>${c.wroteAt ? wroteTag(c) : ''}
         <div class="days ${left <= 2 ? 'low' : ''}"><div class="days-bar"><i style="width:${Math.round(left / days * 100)}%"></i></div><span>${left} ${plural(left, ['день', 'дня', 'дней'])}</span></div></button>
       <button class="icon-btn acc" data-act="lead-write" data-id="${l.id}" aria-label="Написать владельцу" title="Скопировать сообщение и написать">${ic('msg')}</button>
       <button class="icon-btn" data-act="ho-claim" data-id="${c.id}" aria-label="Передать клиента" title="Передать клиента">${ic('send')}</button></div>`;
@@ -477,7 +479,8 @@
       ${l.note ? `<div class="note small" style="margin-top:16px">${esc(l.note)}</div>` : ''}
       <div style="margin-top:16px">${vTpl(leadMsg(l), 'Первое сообщение')}</div>
       <p class="small muted" style="margin:16px 0 0">Ответил «да» и цена подходит: передай клиента команде, дальше ведём мы.</p>
-      <div class="btn-row" style="margin-top:24px">
+      ${wroteBtn(l.claim)}
+      <div class="btn-row" style="margin-top:16px">
         ${l.url ? `<button class="btn btn-2" data-act="open" data-url="${esc(l.url)}">Карточка 2ГИС</button>` : ''}
         ${ch ? `<button class="btn" data-act="lead-write" data-id="${l.id}" ${l.url ? '' : 'style="grid-column:1/-1"'}>Написать в ${ch.label}</button>` : ''}
         <button class="btn btn-2" data-act="ho-claim" data-id="${l.claimId}" style="grid-column:1/-1">Передать клиента</button>
@@ -493,14 +496,21 @@
         <span class="badge ok">${ic('check')}Передан</span></div>`;
     }
     return `<div class="item"><div class="item-main"><div class="item-title wrap">${esc(c.name)}</div><div class="item-sub">${sub}</div>
-        <div class="days ${left <= 2 ? 'low' : ''}"><div class="days-bar"><i style="width:${Math.round(left / days * 100)}%"></i></div><span>${left} ${plural(left, ['день', 'дня', 'дней'])}</span></div></div>
+        <div class="days ${left <= 2 ? 'low' : ''}"><div class="days-bar"><i style="width:${Math.round(left / days * 100)}%"></i></div><span>${left} ${plural(left, ['день', 'дня', 'дней'])}</span></div>
+        ${c.wroteAt ? wroteTag(c) : `<button class="link-btn" data-act="wrote" data-id="${c.id}">${ic('msg')}Написал владельцу</button>`}</div>
       <button class="icon-btn acc" data-act="ho-claim" data-id="${c.id}" aria-label="Передать клиента" title="Передать клиента">${ic('send')}</button>
       <button class="icon-btn" data-act="release" data-id="${c.id}" aria-label="Освободить бизнес" title="Освободить">${ic('x')}</button></div>`;
   }
 
+  // «Написал владельцу»: агент отмечает, что первое сообщение ушло (по этой отметке команда видит, кто начал работать)
+  const wroteTag = (c) => `<span class="small muted" style="display:inline-flex;gap:4px;align-items:center;margin-top:8px">${ic('check')}Написал ${dm(c.wroteAt)}</span>`;
+  const wroteBtn = (c) => (!c || c.status !== 'active' ? ''
+    : c.wroteAt ? `<p style="margin:16px 0 0">${wroteTag(c)}</p>`
+      : `<button class="btn btn-2 btn-block" style="margin-top:16px" data-act="wrote" data-id="${c.id}">${ic('check')}Написал владельцу</button>`);
+
   function claimSheet(r) {
     const map = {
-      claimed: ['ok', 'check', `«${esc(r.claim?.name)}» твой до ${dm(r.claim?.expiresAt)}`, 'Пиши владельцу по шаблону. Согласится посмотреть черновик и с ценой: передавай клиента.'],
+      claimed: ['ok', 'check', `«${esc(r.claim?.name)}» твой до ${dm(r.claim?.expiresAt)}`, 'Пиши владельцу по шаблону и нажми у бизнеса «Написал владельцу». Согласится посмотреть черновик и с ценой: передавай клиента.'],
       mine: ['acc', 'pin', r.claim?.handed ? `«${esc(r.claim?.name)}» ты уже передал` : `«${esc(r.claim?.name)}» уже твой`, r.claim?.handed ? 'Статус смотри во вкладке «Клиенты».' : `Закреплён до ${dm(r.claim?.expiresAt)}.`],
       taken: ['bad', 'lock', 'Занят другим агентом', 'Этот бизнес уже закрепили. Бери следующий, их много.'],
       closed: ['bad', 'x', 'С ним уже общается команда', 'Этому бизнесу не пишем. Бери следующий.'],
@@ -519,29 +529,34 @@
   function vClientRow(c) {
     const idx = STEP[c.status] ?? 0;
     const refused = c.status === 'refused';
+    const labels = ['Передан', 'В работе', c.kind === 'pomoshnik' ? 'Демо' : 'Черновик', 'Оплачен'];
     const badge = refused ? '<span class="badge bad">Отказ</span>'
       : c.status === 'paid' ? '<span class="badge ok">Оплачен</span>'
-        : `<span class="badge acc">${['Передан', 'В работе', 'Черновик'][idx]}</span>`;
+        : `<span class="badge acc">${labels[idx]}</span>`;
     const pay = c.pay ? `<div class="client-pay"><span class="muted">Твоя выплата</span>
         <span><b class="num">${rub(c.pay.payout)}</b> <span class="badge ${c.pay.status === 'paid' ? 'ok' : 'acc'}">${c.pay.status === 'paid' ? 'выплачено' : `до ${dm(c.pay.dueAt)}`}</span></span></div>` : '';
     return `<article class="client">
       <div class="client-head"><div class="item-main"><div class="item-title">${esc(c.name)}</div>
-        <div class="item-sub">${KIND[c.kind] || ''}${c.price ? ` · ${rub(c.price)}` : ''} · ${dd(c.createdAt)}</div></div>${badge}</div>
+        <div class="item-sub">${c.via === 'intro' ? 'Знакомый · ' : ''}${KIND[c.kind] || ''}${c.price ? ` · ${rub(c.price)}` : ''} · ${dd(c.createdAt)}</div></div>${badge}</div>
       <div class="pipe ${c.status === 'paid' ? 'done' : ''} ${refused ? 'bad' : ''}">${[0, 1, 2, 3].map((i) => `<span class="${(refused ? i === 0 : i <= idx) ? 'on' : ''}"></span>`).join('')}</div>
-      <div class="pipe-labels">${['Передан', 'В работе', 'Черновик', 'Оплачен'].map((t, i) => `<span class="${!refused && i === idx ? 'cur' : ''}">${t}</span>`).join('')}</div>
+      <div class="pipe-labels">${labels.map((t, i) => `<span class="${!refused && i === idx ? 'cur' : ''}">${t}</span>`).join('')}</div>
       ${pay}</article>`;
   }
 
   function vClients() {
-    if (!isActive()) return vLocked();
     const list = S.d.clients;
+    const active = isActive();
     return top() + `<div class="view">
       <h1 class="h1">Клиенты</h1>
-      <p class="small muted" style="margin:8px 0 0">Передавай, когда владелец хочет посмотреть бесплатный черновик и согласен с твоей ценой.</p>
-      <button class="btn btn-block sec" data-act="handoff">${ic('send')}Передать клиента</button>
+      <p class="small muted" style="margin:8px 0 0">${active ? 'Знакомый бизнес передавай сразу, как владелец согласился познакомиться с Егором. Бизнес из 2ГИС передавай, когда владелец хочет посмотреть бесплатный черновик и согласен с твоей ценой.'
+        : 'Знакомый бизнес передавай сразу, как владелец согласился познакомиться с Егором. Обучение и тест для этого не нужны.'}</p>
+      <div class="${active ? 'btn-row' : ''} sec">
+        <button class="btn ${active ? 'btn-2' : 'btn-block'}" data-act="intro">${ic('users')}Знакомый бизнес</button>
+        ${active ? `<button class="btn" data-act="handoff">${ic('send')}Из 2ГИС</button>` : ''}
+      </div>
       <section class="sec">
         ${list.length ? `<div class="list">${list.map(vClientRow).join('')}</div>`
-          : `<div class="empty">${ic('users')}<h3 class="h3" style="margin-top:8px">Здесь будут твои клиенты</h3><p>Статус каждого: передан, в работе, черновик, оплачен. И твоя выплата.</p></div>`}
+          : `<div class="empty">${ic('users')}<h3 class="h3" style="margin-top:8px">Здесь будут твои клиенты</h3><p>Статус каждого: передан, в работе, черновик или демо, оплачен. И твоя выплата.</p></div>`}
       </section>
     </div>`;
   }
@@ -575,6 +590,14 @@
   }
 
   function vBlock(b) {
+    if (b.dyn === 'bonus') {
+      const cfg = S.d?.config || {};
+      if (cfg.bonusMode === 'first') {
+        const fb = fBonus();
+        return `<div class="note small"><b>Бонус за первого клиента:</b> если первый клиент передан в первые ${cfg.firstDays || 30} дней после регистрации, с его оплатой ты получишь ещё +${rub(fb.site)} за сайт или +${rub(fb.pomoshnik)} за ИИ-помощника. Один раз.</div>`;
+      }
+      return `<div class="note small"><b>Бонус за скорость:</b> передашь клиента в первые ${cfg.speedDays || 14} дней после теста, и с его оплатой получишь ещё +${rub(cfg.speedBonus || 1000)}. Один раз.</div>`;
+    }
     if (b.p) return `<p>${b.p}</p>`;
     if (b.h) return `<h2 class="h3">${b.h}</h2>`;
     if (b.note) return `<div class="note small">${b.note}</div>`;
@@ -764,6 +787,93 @@
     render(); // отклик вибрацией и салют даёт fx()
   }
 
+  // ---------- знакомый бизнес (предложение 246): можно сразу после анкеты, без теста ----------
+  // Агент знакомит, продаём мы: цену называет Егор, агенту 20 % с оплаты. Сервер проверяет, не общаемся ли мы уже с бизнесом.
+  const KNOW_UI = { client: 'Мой клиент', place: 'Я у них клиент', friend: 'Знакомый' };
+  function newIntro() {
+    return { kind: 'obychny', name: '', url: '', contact: '', owner: '', know: '', first: 'owner', note: '', photo: null, photoUrl: '', done: false };
+  }
+  function introOwnerText(x) {
+    const nick = S.d.config.contactNick || '@axtoya';
+    const what = x.kind === 'pomoshnik' ? 'покажет, как это работает' : 'покажет пример';
+    return x.first === 'egor'
+      ? `Передал ваш контакт Егору, он напишет в ближайшее время: ${what} и сразу скажет цену.`
+      : `Напишите, пожалуйста, Егору в Telegram: ${nick}. Скажите, что вы от меня: он ${what} и сразу скажет цену.`;
+  }
+
+  function vIntro() {
+    const x = S.intro;
+    if (x.done) {
+      return topBack('Закрыть') + `<div class="view" style="padding-top:48px">
+        <div class="done-ico" data-burst="in-${esc(x.clientId || '')}">${ic('check')}</div>
+        <h1 class="h2" style="margin-top:24px">Бизнес закреплён за тобой</h1>
+        <p class="muted">${x.first === 'egor' ? 'Егор напишет владельцу в ближайшее время. Статус увидишь во вкладке «Клиенты».'
+          : 'Осталось, чтобы владелец написал Егору. Отправь ему это сообщение, статус увидишь во вкладке «Клиенты».'}</p>
+        <div style="margin-top:24px">${vTpl(introOwnerText(x), 'Напиши владельцу')}</div>
+      </div>
+      <div class="bar"><div class="bar-in"><button class="btn" data-act="in-finish">К клиентам</button></div></div>`;
+    }
+    const pick = (k, title, sub) => `<button class="pick ${x.first === k ? 'on' : ''}" data-act="in-first" data-k="${k}"><span class="radio"></span>
+      <span class="item-main"><b>${title}</b><span class="item-sub" style="display:block;white-space:normal">${sub}</span></span></button>`;
+    return topBack('Отмена') + `<div class="view">
+      <h1 class="h1" style="margin:24px 0 8px">Знакомый бизнес</h1>
+      <p class="small muted" style="margin:0">Ты знакомишь, продаём мы: цену называет Егор, тебе 20 % с оплаты клиента. Проверим, не общаемся ли мы с ним уже, и закрепим за тобой.</p>
+      <div class="seg sec">${[['obychny', 'Сайт'], ['pomoshnik', 'ИИ-помощник']].map(([k, t]) => `<button data-act="in-kind" data-k="${k}" class="${x.kind === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <label class="field" style="margin-top:16px"><span class="label">Название бизнеса</span>
+        <input class="input" data-bind="in.name" autocomplete="off" maxlength="120" value="${esc(x.name)}" placeholder="Студия ресниц «Взгляд»"></label>
+      <label class="field"><span class="label">Ссылка на 2ГИС, Яндекс Карты или Instagram</span>
+        <input class="input" data-bind="in.url" inputmode="url" autocomplete="off" maxlength="500" value="${esc(x.url)}" placeholder="https://2gis.ru/…/firm/…"></label>
+      <label class="field"><span class="label">Контакт владельца: ник Telegram или номер</span>
+        <input class="input" data-bind="in.contact" autocomplete="off" maxlength="120" value="${esc(x.contact)}" placeholder="@nick или +7 900 000-00-00">
+        <span class="hint">Хватит чего-то одного: ссылки или контакта. По ним проверим, свободен ли бизнес.</span></label>
+      <label class="field"><span class="label">Как зовут владельца</span>
+        <input class="input" data-bind="in.owner" autocomplete="off" maxlength="80" value="${esc(x.owner)}" placeholder="Ирина"></label>
+      <div class="field"><span class="label">Откуда ты его знаешь</span>
+        <div class="seg">${Object.entries(KNOW_UI).map(([k, t]) => `<button data-act="in-know" data-k="${k}" class="${x.know === k ? 'on' : ''}">${t}</button>`).join('')}</div></div>
+      <div class="field"><span class="label">Кто напишет первым</span>
+        ${pick('owner', 'Владелец напишет Егору сам', `Лучше всего: он пишет в Telegram ${esc(S.d.config.contactNick || '@axtoya')}, что от тебя`)}
+        ${pick('egor', 'Пусть Егор напишет первым', 'Только если владелец согласен. Нужен его контакт')}</div>
+      <label class="field"><span class="label">Что важно знать</span>
+        <textarea class="input" data-bind="in.note" maxlength="1000" placeholder="Сайта нет, запись через DIKIDI. Сообщений много, ночью не отвечают">${esc(x.note)}</textarea></label>
+      <label class="photo" style="margin-top:16px">${x.photoUrl ? `<img src="${x.photoUrl}" alt="" width="56" height="56">` : `<span class="test-ico">${ic('image')}</span>`}
+        <span class="item-main"><b>${x.photo ? 'Скриншот добавлен' : 'Скриншот переписки, если есть'}</b><span class="small muted" style="display:block">${x.photo ? 'Нажми, чтобы заменить' : 'Не обязательно'}</span></span>
+        <input type="file" accept="image/*" data-file="in"></label>
+      ${S.introErr ? `<div class="err-text" style="margin-top:16px">${esc(S.introErr)}</div>` : ''}
+    </div>
+    <div class="bar"><div class="bar-in">
+      <button class="btn" data-act="in-send" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Проверяю…' : 'Отметить бизнес'}</button>
+    </div></div>`;
+  }
+
+  function introValidate() {
+    const x = S.intro;
+    if (x.name.trim().length < 2) return ERR.name;
+    if (!x.url.trim() && !x.contact.trim()) return ERR.empty;
+    if (!x.know) return ERR.know;
+    if (!x.first) return ERR.first;
+    if (x.first === 'egor' && x.contact.trim().length < 3) return 'Чтобы Егор написал первым, нужен контакт владельца: ник или номер.';
+    return '';
+  }
+
+  async function introSubmit() {
+    const x = S.intro;
+    const e = introValidate();
+    if (e) { S.introErr = e; render(); haptic('error'); return; }
+    S.busy = true; S.introErr = ''; render();
+    const body = { kind: x.kind, name: x.name, url: x.url, contact: x.contact, owner: x.owner, know: x.know, first: x.first, note: x.note };
+    const j = await api('/api/intro', body, x.photo);
+    S.busy = false;
+    if (!j.ok) {
+      S.introErr = j.error === 'limit_day' ? 'На сегодня хватит, продолжим завтра.' : errText(j.error);
+      render(); haptic('error');
+      return;
+    }
+    S.d = j.state;
+    x.clientId = j.clientId;
+    x.done = true;
+    render(); window.scrollTo(0, 0);
+  }
+
   // Сжимаем скриншот перед отправкой (до 1600 px по длинной стороне)
   async function compress(file) {
     try {
@@ -809,7 +919,12 @@
   const agoTag = (ts) => '<span class="ago' + (ts && nowS() - ts > 2 * 86400 ? ' old' : '') + '">' + ic('clock') + ago(ts) + '</span>';
   const secTitle = (id) => (window.KURS.find((x) => x.id === id) || {}).title || id;
   const CL_ST = { new: 'передан', work: 'в работе', draft: 'черновик у клиента', paid: 'оплатил', refused: 'отказ' };
-  const REMIND_NAME = { anketa: 'заполнить анкету', learn: 'дочитать обучение', claim: 'закрепить первый бизнес' };
+  const REMIND_NAME = {
+    anketa: 'заполнить анкету', learn: 'дочитать обучение', claim: 'закрепить первый бизнес',
+    d3: 'день 3, вспомнить знакомые бизнесы', d7: 'день 7, что мешает (с кнопками)', d14: 'день 14, статус клиента', d30: 'день 30, последнее',
+  };
+  // Кнопки касания 7-го дня (как в боте, R7_ROWS в src/index.js)
+  const R7_NAME = { 1: 'Некому писать', 2: 'Неловко предлагать', 3: 'Нет времени', 4: 'Уже написал(а)' };
 
   // Одно действие агента словами (без рода: «Тест сдан», а не «сдал»)
   function evText(e) {
@@ -825,6 +940,9 @@
       case 'release': return 'Освобождён бизнес «' + esc(i) + '»';
       case 'expire': return 'Кончилось закрепление «' + esc(i) + '»';
       case 'client': return 'Передан клиент «' + esc(i) + '»';
+      case 'intro': return 'Передан знакомый бизнес «' + esc(i) + '»';
+      case 'wrote': return 'Написал владельцу «' + esc(i) + '»';
+      case 'r7': return 'Ответ на 7-й день: ' + esc(R7_NAME[i] || i);
       case 'status': { const k = i.indexOf('|'); return 'Клиент «' + esc(i.slice(k + 1)) + '»: ' + (CL_ST[i.slice(0, k)] || esc(i.slice(0, k))); }
       case 'question': return 'Вопрос: ' + esc(i);
       case 'remind': return 'Бот напомнил: ' + (REMIND_NAME[i] || esc(i));
@@ -833,7 +951,7 @@
       default: return esc(e.kind);
     }
   }
-  const evIcon = { start: 'send', open: 'home', profile: 'users', read: 'book', pass: 'award', fail: 'alert', claim: 'pin', release: 'x', expire: 'clock', client: 'send', status: 'wallet', question: 'msg', remind: 'clock', admin_fail: 'lock', lead: 'pin' };
+  const evIcon = { start: 'send', open: 'home', profile: 'users', read: 'book', pass: 'award', fail: 'alert', claim: 'pin', release: 'x', expire: 'clock', client: 'send', status: 'wallet', question: 'msg', remind: 'clock', admin_fail: 'lock', lead: 'pin', intro: 'users', wrote: 'msg', r7: 'msg' };
   const evDim = (k) => k === 'open' || k === 'remind' || k === 'expire';
 
   // Этап агента одной плашкой
@@ -841,6 +959,8 @@
     if (a.status === 'blocked') return ['bad', 'Заблокирован'];
     if (a.paid) return ['ok', 'Оплатили: ' + a.paid];
     if (a.clients) return ['ok', 'Клиентов: ' + a.clients];
+    if (a.inactive) return ['', 'Не начал за 30 дней'];
+    if (a.wrote) return ['acc', 'Пишет: ' + a.wrote];
     if (a.status === 'active') return a.claimsActive ? ['acc', 'Ищет: ' + a.claimsActive + ' ' + plural(a.claimsActive, ['бизнес', 'бизнеса', 'бизнесов'])] : ['acc', 'Тест сдан'];
     if (a.status === 'learning') return ['', a.testTries ? 'Тест не сдан' : 'Учится ' + a.read + '/' + total];
     return ['', 'Без анкеты'];
@@ -856,12 +976,15 @@
     const su = T.summary;
     const kpi = (n, t, sub) => '<div class="kpi"><span class="num">' + n + '</span><span class="small">' + t + '</span>' + (sub ? '<span class="small kpi-sub">' + sub + '</span>' : '') + '</div>';
     const max = Math.max(1, T.funnel[0][1]);
-    const funnel = T.funnel.map(([t, n], i) => {
-      const prev = i ? T.funnel[i - 1][1] : 0;
-      const conv = i && prev ? ' <span class="muted">· ' + Math.round(n / prev * 100) + ' %</span>' : '';
+    const fnRows = (rows, base) => rows.map(([t, n], i) => {
+      const prev = i ? rows[i - 1][1] : base;
+      const conv = (i || base) && prev ? ' <span class="muted">· ' + Math.round(n / prev * 100) + ' %</span>' : '';
       return '<div class="fn-row"><span class="small">' + t + conv + '</span><span class="num small">' + n + '</span>' +
         '<div class="fn-bar"><i style="width:' + Math.round(n / max * 100) + '%"></i></div></div>';
     }).join('');
+    const funnel = fnRows(T.funnel);
+    // Путь «сам пишу по 2ГИС» отдельно: проценты от заполнивших анкету
+    const funnelCold = T.funnelCold ? fnRows(T.funnelCold, T.funnel[1] ? T.funnel[1][1] : 0) : '';
     const byId = Object.fromEntries(T.agents.map((a) => [a.id, a]));
     const agents = T.agents.map((a) => {
       const [cls, label] = stage(a, T.sections);
@@ -869,6 +992,8 @@
         'обучение ' + a.read + '/' + T.sections,
         a.testScore != null ? 'тест ' + a.testScore + '/10' + (a.testTries > 1 ? ' (' + a.testTries + ' попыт.)' : '') : '',
         a.claimsOwn ? 'сам закрепил ' + a.claimsOwn : '',
+        a.wrote ? 'написал ' + a.wrote : '',
+        a.intro ? 'знакомых ' + a.intro : '',
         a.leads ? 'от команды ' + a.leads : '',
         a.source ? 'откуда: ' + esc(a.source) : '',
       ].filter(Boolean).map((x) => '<span>' + x + '</span>').join('');
@@ -895,7 +1020,9 @@
       (su.payDue || su.payPaid ? '<p class="small muted" style="margin:16px 0 0">Выплаты агентам: к выплате ' + rub(su.payDue) + ', выплачено ' + rub(su.payPaid) + '</p>' : '') +
       '<p class="small ' + ((su.leadsLeft || 0) < 30 ? '' : 'muted') + '" style="margin:8px 0 0">Готовые бизнесы для новичков: в запасе ' + (su.leadsLeft || 0) + ', выдано ' + (su.leadsGiven || 0) +
         ((su.leadsLeft || 0) < 30 ? '. Мало: скажи Claude «пополни готовые бизнесы агентам»' : '') + '</p>' +
+      (su.base7 ? '<p class="small" style="margin:8px 0 0"><b>Главная цифра:</b> написали владельцу в первые 7 дней ' + su.wrote7 + ' из ' + su.base7 + ' (' + Math.round(su.wrote7 / su.base7 * 100) + ' %)</p>' : '') +
       '<section class="sec"><div class="sec-head"><h2 class="h2">Воронка</h2></div><div class="card card-pad funnel">' + funnel + '</div></section>' +
+      (funnelCold ? '<section class="sec"><div class="sec-head"><h2 class="h2">Сами пишут по 2ГИС</h2></div><div class="card card-pad funnel">' + funnelCold + '</div></section>' : '') +
       '<section class="sec"><div class="sec-head"><h2 class="h2">Агенты</h2><span class="small muted">сначала недавние</span></div>' +
         (agents ? '<div class="list">' + agents + '</div>' : '<div class="empty">' + ic('users') + '<h3 class="h3" style="margin-top:8px">Агентов пока нет</h3><p>Как кто-то откроет бота, он появится здесь.</p></div>') + '</section>' +
       '<section class="sec"><div class="sec-head"><h2 class="h2">Лента</h2><span class="small muted">последние ' + T.feed.length + ', время МСК</span></div>' +
@@ -910,12 +1037,12 @@
     const total = D.sections;
     const t = nowS();
     const kpi = (n, txt) => '<div class="kpi"><span class="num">' + n + '</span><span class="small">' + txt + '</span></div>';
-    const clSt = (c) => c.status === 'handed' ? ['ok', 'передан'] : c.status === 'active' && c.expiresAt > t ? ['acc', 'до ' + dm(c.expiresAt)]
+    const clSt = (c) => c.status === 'handed' ? ['ok', 'передан'] : c.status === 'active' && c.expiresAt > t ? ['acc', (c.wroteAt ? 'написал, ' : '') + 'до ' + dm(c.expiresAt)]
       : c.status === 'released' ? ['', 'освобождён'] : ['', 'срок кончился'];
     const claims = D.claims.map((c) => { const [k, l] = clSt(c);
       return '<div class="item"><div class="item-main"><div class="item-title wrap">' + esc(c.name) + '</div><div class="item-sub">' + esc(/^https?:|2gis|yandex/i.test(c.url || '') ? host(c.url) : (c.url || '')) + ' · ' + dd(c.createdAt) + '</div></div><span class="badge ' + k + '">' + l + '</span></div>'; }).join('');
     const clients = D.clients.map((c) =>
-      '<div class="item"><div class="item-main"><div class="item-title wrap">' + esc(c.name) + '</div><div class="item-sub">' + (KIND[c.kind] || '') + (c.price ? ' · ' + rub(c.price) : '') + ' · ' + dd(c.createdAt) + '</div></div>' +
+      '<div class="item"><div class="item-main"><div class="item-title wrap">' + esc(c.name) + '</div><div class="item-sub">' + (c.via === 'intro' ? 'знакомый · ' : '') + (KIND[c.kind] || '') + (c.price ? ' · ' + rub(c.price) : '') + ' · ' + dd(c.createdAt) + '</div></div>' +
       '<span class="badge ' + (c.status === 'paid' ? 'ok' : c.status === 'refused' ? 'bad' : 'acc') + '">' + (CL_ST[c.status] || c.status) + '</span></div>').join('');
     const qs = D.questions.map((q) => '<div class="feed-row"><span class="feed-t">' + dd(q.createdAt) + '</span><span>' + esc(q.text) + (q.answer ? '<br><span class="muted">Ответ: ' + esc(q.answer) + '</span>' : '<br><span class="muted">Без ответа</span>') + '</span></div>').join('');
     const hist = D.events.map((e) => '<div class="feed-row' + (evDim(e.kind) ? ' dim' : '') + '"><span class="feed-t">' + dd(e.ts) + '<br>' + hmMsk(e.ts) + '</span><span class="ev">' + ic(evIcon[e.kind] || 'right') + '<span>' + evText(e) + '</span></span></div>').join('');
@@ -947,6 +1074,7 @@
     if (s.name === 'section') return vSection(s.id);
     if (s.name === 'test') return vTest();
     if (s.name === 'handoff') return vHandoff();
+    if (s.name === 'intro') return vIntro();
     if (s.name === 'agent') return vTeamAgent();
     return '';
   }
@@ -1036,7 +1164,19 @@
       S.screen = null; S.tab = 'biz'; closeSheet(); render(); window.scrollTo(0, 0);
       setTimeout(() => document.querySelector('[data-bind="cf.url"]')?.focus(), 300);
     },
-    'calc-kind': (el) => { S.calc.kind = el.dataset.k; S.calc.price = prices()[el.dataset.k] + 5000; render(); },
+    intro: () => { closeSheet(true); S.intro = newIntro(); S.introErr = ''; openScreen({ name: 'intro' }); },
+    'in-kind': (el) => { S.intro.kind = el.dataset.k; S.introErr = ''; render(); },
+    'in-know': (el) => { S.intro.know = el.dataset.k; S.introErr = ''; render(); },
+    'in-first': (el) => { S.intro.first = el.dataset.k; S.introErr = ''; render(); },
+    'in-send': () => { if (!S.busy) introSubmit(); },
+    'in-finish': () => { S.screen = null; S.tab = 'clients'; S.intro = null; render(); window.scrollTo(0, 0); },
+    wrote: async (el) => {
+      const id = Number(el.dataset.id);
+      el.disabled = true;
+      const j = await api('/api/claim/wrote', { id });
+      if (!j.ok) { el.disabled = false; toast(errText(j.error)); haptic('error'); return; }
+      S.d = j; closeSheet(); render(); toast('Отмечено: написал владельцу'); haptic();
+    },
     section: (el) => openScreen({ name: 'section', id: el.dataset.id }),
     'section-done': async (el) => {
       const id = el.dataset.id;
@@ -1143,7 +1283,7 @@
     if (name.length < 2 || city.length < 2) { err.textContent = 'Напиши имя и город.'; err.classList.remove('hidden'); return; }
     const j = await api('/api/profile', { name, city });
     if (!j.ok) { err.textContent = errText(j.error); err.classList.remove('hidden'); return; }
-    S.d = j; S.tab = 'learn'; render(); window.scrollTo(0, 0); haptic();
+    S.d = j; S.tab = 'home'; render(); window.scrollTo(0, 0); haptic();
   }
 
   // ---------- события ----------
@@ -1163,15 +1303,10 @@
     const [o, k] = path.split('.');
     if (o === 'cf') S.cf[k] = v;
     if (o === 'ho' && S.ho) S.ho[k] = v;
+    if (o === 'in' && S.intro) S.intro[k] = v;
   }
   document.addEventListener('input', (e) => {
     const el = e.target;
-    if (el.id === 'calc-range') {
-      S.calc.price = Number(el.value);
-      document.getElementById('calc-price').textContent = rub(S.calc.price);
-      document.getElementById('calc-out').innerHTML = receipt(S.calc.price, prices()[S.calc.kind]);
-      return;
-    }
     if (el.dataset.bind && el.type !== 'checkbox') {
       setBind(el.dataset.bind, el.value);
       if (el.dataset.bind === 'ho.price') { const s = document.getElementById('ho-share'); if (s) s.innerHTML = shareHtml(); }
@@ -1180,10 +1315,11 @@
   document.addEventListener('change', async (e) => {
     const el = e.target;
     if (el.type === 'checkbox' && el.dataset.bind) setBind(el.dataset.bind, el.checked);
-    if (el.dataset.file === 'ho' && el.files?.[0]) {
+    const fo = el.dataset.file === 'ho' ? S.ho : el.dataset.file === 'in' ? S.intro : null;
+    if (fo && el.files?.[0]) {
       const blob = await compress(el.files[0]);
-      if (S.ho.photoUrl) URL.revokeObjectURL(S.ho.photoUrl);
-      S.ho.photo = blob; S.ho.photoUrl = URL.createObjectURL(blob);
+      if (fo.photoUrl) URL.revokeObjectURL(fo.photoUrl);
+      fo.photo = blob; fo.photoUrl = URL.createObjectURL(blob);
       render();
     }
   });
@@ -1199,7 +1335,7 @@
       month: { key: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`, paidCount: 2, earned: 6350 },
       money: { due: 4350, paid: 2000 },
       claims: [
-        { id: 11, name: 'Студия ресниц «Взгляд»', url: 'https://2gis.ru/kazan/firm/70000001012345678', status: 'active', createdAt: t - 3 * 86400, expiresAt: t + 11 * 86400 },
+        { id: 11, name: 'Студия ресниц «Взгляд»', url: 'https://2gis.ru/kazan/firm/70000001012345678', status: 'active', createdAt: t - 3 * 86400, expiresAt: t + 11 * 86400, wroteAt: t - 2 * 86400 },
         { id: 12, name: 'Барбершоп «Север»', url: 'https://yandex.ru/maps/org/sever/1234567890/', status: 'active', createdAt: t - 13 * 86400, expiresAt: t + 1 * 86400 },
         { id: 13, name: 'Nail studio «Лак»', url: 'https://2gis.ru/kazan/firm/70000001087654321', status: 'handed', createdAt: t - 8 * 86400, expiresAt: t + 6 * 86400 },
         { id: 21, name: 'Барбершоп Kultura', url: 'https://2gis.ru/kazan/firm/70000001114424660', status: 'active', createdAt: t - 86400, expiresAt: t + 13 * 86400 },
@@ -1215,26 +1351,36 @@
         ],
       },
       clients: [
+        { id: 6, name: 'Автосервис «Мотор»', kind: 'pomoshnik', price: null, via: 'intro', status: 'draft', createdAt: t - 3600, pay: null },
         { id: 5, name: 'Тату-студия Ink Point', kind: 'obychny', price: 12000, status: 'work', createdAt: t - 86400, pay: null },
         { id: 4, name: 'Массаж «Тепло»', kind: 'slozhny', price: 22000, status: 'draft', createdAt: t - 3 * 86400, pay: null },
         { id: 3, name: 'Nail studio «Лак»', kind: 'obychny', price: 15000, status: 'paid', createdAt: t - 6 * 86400, pay: { payout: 4350, status: 'due', dueAt: t + 2 * 86400 } },
         { id: 2, name: 'Студия танца Shine', kind: 'obychny', price: 10000, status: 'paid', createdAt: t - 12 * 86400, pay: { payout: 2000, status: 'paid', dueAt: t - 9 * 86400 } },
       ],
       questions: [{ id: 1, text: 'У салона старый сайт на Tilda без цен. Пишем?', answer: 'Пишем: сайт без цен и записи считаем «нет нормального сайта».', createdAt: t - 2 * 86400, answeredAt: t - 2 * 86400 + 3600 }],
-      config: { prices: { obychny: 10000, slozhny: 20000 }, cap: 25000, tax: 0.06, claimDays: 14, passScore: 8, contact: 'https://t.me/axtoya',
-        speedBonus: 1000, speedDays: 14, refBonus: 1000 },
-      bonus: { speedUntil: t - 86400, speedOpen: false, newbieRef: false, refLink: 'https://t.me/sajty_agent_bot?start=ref_1001', invited: 2, refEarned: 1000 },
+      config: { prices: { obychny: 10000, slozhny: 20000, pomoshnik: 30000 }, cap: 25000, tax: 0.06, claimDays: 14, passScore: 8, contact: 'https://t.me/axtoya',
+        contactNick: '@axtoya', pomoshnikRate: 0.2, bonusMode: 'speed', speedBonus: 1000, speedDays: 14, refBonus: 1000, firstBonus: { site: 1000, pomoshnik: 2000 }, firstDays: 30 },
+      // приглашение видно только после первого оплаченного клиента: у демо-агента он есть
+      bonus: { mode: 'speed', speedUntil: t - 86400, speedOpen: false, newbieRef: false, firstUntil: null, firstOpen: false, firstPending: false,
+        refLink: 'https://t.me/sajty_agent_bot?start=ref_1001', invited: 2, refEarned: 1000 },
       now: t,
     };
-    // ?demo=first: тест сдан вчера, первого клиента ещё нет, пришёл по приглашению
+    // ?demo=first: тест сдан вчера, первого клиента ещё нет (приглашения не видно)
     if (kind === 'first') {
       d.month = { ...d.month, paidCount: 0, earned: 0 }; d.money = { due: 0, paid: 0 }; d.clients = [];
-      d.bonus = { ...d.bonus, speedUntil: t + 13 * 86400, speedOpen: true, newbieRef: true, invited: 0, refEarned: 0 };
+      d.bonus = { ...d.bonus, speedUntil: t + 13 * 86400, speedOpen: true, newbieRef: true, refLink: null, invited: 0, refEarned: 0 };
     }
-    if (kind === 'new' || kind === 'learn') {
-      d.agent = { name: '', city: '', tgName: 'Анна', status: kind === 'new' ? 'new' : 'learning', testScore: null, testNextAt: null, read: kind === 'learn' ? ['korotko', 'shagi', 'gde'] : [] };
-      if (kind === 'learn') { d.agent.name = 'Анна'; d.agent.city = 'Казань'; }
+    if (kind === 'new' || kind === 'learn' || kind === 'bonus_a') {
+      d.agent = { name: '', city: '', tgName: 'Анна', status: kind === 'new' ? 'new' : 'learning', testScore: null, testNextAt: null, read: kind === 'learn' ? ['korotko', 'znakomye', 'shagi'] : [] };
+      if (kind !== 'new') { d.agent.name = 'Анна'; d.agent.city = 'Казань'; }
       d.month = { ...d.month, paidCount: 0, earned: 0 }; d.money = { due: 0, paid: 0 }; d.claims = []; d.clients = []; d.questions = [];
+      d.bonus = { ...d.bonus, speedUntil: null, refLink: null, invited: 0, refEarned: 0 };
+    }
+    // ?demo=bonus_a: включён бонус за первого клиента (BONUS_MODE=first), у агента один знакомый бизнес
+    if (kind === 'bonus_a') {
+      d.config = { ...d.config, bonusMode: 'first' };
+      d.bonus = { ...d.bonus, mode: 'first', firstUntil: t + 27 * 86400, firstOpen: true, firstPending: true };
+      d.clients = [{ id: 7, name: 'Салон «Лотос»', kind: 'obychny', price: null, via: 'intro', status: 'new', createdAt: t - 7200, pay: null }];
     }
     return d;
   }
@@ -1246,39 +1392,40 @@
     const t = nowS();
     const H = 3600, D = 86400;
     const ag = [
-      { id: 11, name: 'Игорь', username: 'igor_k', city: 'Самара', source: 'mari', status: 'active', testScore: 9, testTries: 1, passedAt: t - 3 * D, read: 9, createdAt: t - 4 * D, seenAt: t - 2 * H, claimsAll: 7, claimsOwn: 4, leads: 3, claimsActive: 6, clients: 1, paid: 0, last: { kind: 'client', info: 'Барбершоп «Север»', ts: t - 2 * H } },
-      { id: 12, name: 'Мария', username: 'masha_smm', city: 'Казань', source: 'smm_chat', status: 'active', testScore: 10, testTries: 1, passedAt: t - D, read: 9, createdAt: t - 2 * D, seenAt: t - 5 * H, claimsAll: 3, claimsActive: 3, clients: 0, paid: 0, last: { kind: 'claim', info: 'Студия ресниц «Взгляд»', ts: t - 5 * H } },
-      { id: 13, name: 'Дмитрий', username: '', city: 'Пермь', source: 'ref_11', status: 'learning', testScore: 6, testTries: 1, passedAt: null, read: 9, createdAt: t - 2 * D, seenAt: t - 26 * H, claimsAll: 0, claimsActive: 0, clients: 0, paid: 0, last: { kind: 'fail', info: '6', ts: t - 26 * H } },
-      { id: 14, name: 'Ольга', username: 'olga_v', city: 'Омск', source: 'mari', status: 'learning', testScore: null, testTries: 0, passedAt: null, read: 3, createdAt: t - 3 * D, seenAt: t - 3 * D, claimsAll: 0, claimsActive: 0, clients: 0, paid: 0, last: { kind: 'read', info: 'gde', ts: t - 3 * D } },
-      { id: 15, name: 'Вика', username: 'vika', city: '', source: 'wolf', status: 'new', testScore: null, testTries: 0, passedAt: null, read: 0, createdAt: t - 30 * H, seenAt: t - 30 * H, claimsAll: 0, claimsActive: 0, clients: 0, paid: 0, last: { kind: 'start', info: 'wolf', ts: t - 30 * H } },
+      { id: 11, name: 'Игорь', username: 'igor_k', city: 'Самара', source: 'mari', status: 'active', testScore: 9, testTries: 1, passedAt: t - 3 * D, read: 10, createdAt: t - 4 * D, seenAt: t - 2 * H, claimsAll: 7, claimsOwn: 4, leads: 3, claimsActive: 6, clients: 1, paid: 0, intro: 0, wrote: 5, wroteFirst: t - 3 * D, last: { kind: 'client', info: 'Барбершоп «Север»', ts: t - 2 * H } },
+      { id: 12, name: 'Мария', username: 'masha_smm', city: 'Казань', source: 'smm_chat', status: 'learning', testScore: null, testTries: 0, passedAt: null, read: 2, createdAt: t - 2 * D, seenAt: t - 5 * H, claimsAll: 1, claimsActive: 0, clients: 1, paid: 0, intro: 1, wrote: 1, wroteFirst: t - 5 * H, last: { kind: 'intro', info: 'Салон «Лотос»', ts: t - 5 * H } },
+      { id: 13, name: 'Дмитрий', username: '', city: 'Пермь', source: 'ref_11', status: 'learning', testScore: 6, testTries: 1, passedAt: null, read: 10, createdAt: t - 8 * D, seenAt: t - 26 * H, claimsAll: 0, claimsActive: 0, clients: 0, paid: 0, intro: 0, wrote: 0, wroteFirst: null, last: { kind: 'r7', info: '2', ts: t - 26 * H } },
+      { id: 14, name: 'Ольга', username: 'olga_v', city: 'Омск', source: 'mari', status: 'learning', testScore: null, testTries: 0, passedAt: null, read: 3, createdAt: t - 32 * D, seenAt: t - 3 * D, claimsAll: 0, claimsActive: 0, clients: 0, paid: 0, intro: 0, wrote: 0, wroteFirst: null, inactive: true, last: { kind: 'read', info: 'gde', ts: t - 3 * D } },
+      { id: 15, name: 'Вика', username: 'vika', city: '', source: 'wolf', status: 'new', testScore: null, testTries: 0, passedAt: null, read: 0, createdAt: t - 30 * H, seenAt: t - 30 * H, claimsAll: 0, claimsActive: 0, clients: 0, paid: 0, intro: 0, wrote: 0, wroteFirst: null, last: { kind: 'start', info: 'wolf', ts: t - 30 * H } },
     ];
     const feed = [
       { id: 9, agentId: 11, kind: 'client', info: 'Барбершоп «Север»', ts: t - 2 * H },
       { id: 8, agentId: 11, kind: 'open', info: null, ts: t - 2 * H - 600 },
-      { id: 7, agentId: 12, kind: 'claim', info: 'Студия ресниц «Взгляд»', ts: t - 5 * H },
+      { id: 7, agentId: 12, kind: 'intro', info: 'Салон «Лотос»', ts: t - 5 * H },
       { id: 6, agentId: 15, kind: 'remind', info: 'anketa', ts: t - 6 * H },
-      { id: 5, agentId: 14, kind: 'remind', info: 'learn', ts: t - 6 * H },
-      { id: 4, agentId: 12, kind: 'pass', info: '10', ts: t - D },
-      { id: 3, agentId: 13, kind: 'fail', info: '6', ts: t - 26 * H },
+      { id: 5, agentId: 14, kind: 'remind', info: 'd30', ts: t - 6 * H },
+      { id: 4, agentId: 11, kind: 'wrote', info: 'Студия ресниц «Взгляд»', ts: t - D },
+      { id: 3, agentId: 13, kind: 'r7', info: '2', ts: t - 26 * H },
       { id: 2, agentId: 15, kind: 'start', info: 'wolf', ts: t - 30 * H },
       { id: 1, agentId: 14, kind: 'read', info: 'gde', ts: t - 3 * D },
     ];
     const n = (f) => ag.filter(f).length;
     return {
-      ok: true, now: t, sections: 9, agents: ag, feed,
-      summary: { agents: ag.length, active24: n((x) => x.seenAt > t - D), working: n((x) => x.status === 'active'), claimsActive: 9, clients: 1, paid: 0, payDue: 0, payPaid: 0, leadsLeft: 84, leadsGiven: 16 },
-      funnel: [['Открыли бота', 5], ['Заполнили анкету', 4], ['Прочитали обучение', 3], ['Сдали тест', 2], ['Закрепили бизнес сами', 2], ['Передали клиента', 1], ['Клиент оплатил', 0]],
+      ok: true, now: t, sections: 10, agents: ag, feed,
+      summary: { agents: ag.length, active24: n((x) => x.seenAt > t - D), working: n((x) => x.status === 'active'), claimsActive: 6, clients: 2, paid: 0, payDue: 0, payPaid: 0, leadsLeft: 84, leadsGiven: 16, wrote7: 2, base7: 4 },
+      funnel: [['Открыли бота', 5], ['Заполнили анкету', 4], ['Написали владельцу или передали знакомый', 2], ['Передали клиента', 2], ['Клиент оплатил', 0]],
+      funnelCold: [['Прочитали обучение', 2], ['Сдали тест', 1], ['Закрепили бизнес сами', 1]],
     };
   }
   function demoTeamAgent(id) {
     const t = nowS();
     const a = demoTeam().agents.find((x) => x.id === id) || demoTeam().agents[0];
     return {
-      ok: true, sections: 9,
+      ok: true, sections: 10,
       agent: { ...a, tgName: a.name, read: window.KURS.slice(0, a.read).map((x) => x.id) },
       claims: a.claimsAll ? [
         { id: 1, name: 'Барбершоп «Север»', url: 'https://2gis.ru/samara/firm/70000001012345678', status: 'handed', createdAt: t - 2 * 86400, expiresAt: t + 12 * 86400 },
-        { id: 2, name: 'Студия маникюра «Лак»', url: 'https://2gis.ru/samara/firm/70000001087654321', status: 'active', createdAt: t - 86400, expiresAt: t + 13 * 86400 },
+        { id: 2, name: 'Студия маникюра «Лак»', url: 'https://2gis.ru/samara/firm/70000001087654321', status: 'active', createdAt: t - 86400, expiresAt: t + 13 * 86400, wroteAt: t - 3600 },
       ] : [],
       clients: a.clients ? [{ id: 1, name: 'Барбершоп «Север»', kind: 'obychny', price: 12000, status: 'new', createdAt: t - 7200 }] : [],
       events: demoTeam().feed.filter((e) => e.agentId === a.id),
@@ -1306,6 +1453,12 @@
       d.claims.unshift(c);
       return { ok: true, result: { status: 'claimed', claim: c }, state: d };
     }
+    if (path === '/api/intro') {
+      if (/taken|занят/i.test(body.url + body.name)) return { ok: false, error: 'taken' };
+      d.clients.unshift({ id: t, name: body.name, kind: body.kind, price: null, via: 'intro', status: 'new', createdAt: t, pay: null });
+      return { ok: true, clientId: t, state: d };
+    }
+    if (path === '/api/claim/wrote') { d.claims = d.claims.map((c) => (c.id === body.id ? { ...c, wroteAt: c.wroteAt || t } : c)); return d; }
     if (path === '/api/client') {
       const name = body.name || d.claims.find((c) => c.id === body.claimId)?.name || 'Клиент';
       d.clients.unshift({ id: t, name, kind: body.kind, price: body.price, status: 'new', createdAt: t, pay: null });
